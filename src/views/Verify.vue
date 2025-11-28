@@ -25,22 +25,22 @@
       <div class="code-inputs">
         <input v-for="(digit, index) in code" :key="index" type="text" maxlength="1" class="code-input"
           :ref="el => inputRefs[index] = el" v-model="code[index]" @input="handleInput(index, $event)"
-          @keydown="handleKeydown(index, $event)" :disabled="isVerifying" />
+          @keydown="handleKeydown(index, $event)" @paste="handlePaste" :disabled="isVerifying" />
       </div>
 
-      <button @click="verify" class="btn btn-primary" :disabled="isVerifying">
+      <button @click="verify" class="btn btn-primary" :disabled="isVerifying || code.join('').length !== 6">
         {{ isVerifying ? 'Tekshirilmoqda...' : 'Tasdiqlash' }}
       </button>
 
-      <button @click="resendCode" class="btn btn-secondary" :disabled="isVerifying">
-        Kodni qayta yuborish
+      <button @click="resendCode" class="btn btn-secondary" :disabled="isVerifying || isResending">
+        {{ isResending ? 'Yuborilmoqda...' : 'Kodni qayta yuborish' }}
       </button>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
 import { useFirebase } from '../composables/useFirebase'
@@ -57,24 +57,90 @@ const inputRefs = ref([])
 const message = ref('')
 const messageType = ref('success')
 const isVerifying = ref(false)
+const isResending = ref(false)
+const currentCodeTimestamp = ref(Date.now())
+
+// Birinchi input ga focus qilish
+onMounted(() => {
+  if (inputRefs.value[0]) {
+    inputRefs.value[0].focus()
+  }
+})
+
+// Paste hodisasini boshqarish (copy-paste uchun)
+const handlePaste = (event) => {
+  event.preventDefault()
+  const pastedData = event.clipboardData.getData('text').trim()
+  
+  // Faqat raqamlarni olish
+  const numbers = pastedData.replace(/\D/g, '')
+  
+  if (numbers.length === 6) {
+    // 6 ta raqamni inputlarga joylashtirish
+    for (let i = 0; i < 6; i++) {
+      code[i] = numbers[i]
+    }
+    // Oxirgi inputga focus
+    inputRefs.value[5]?.focus()
+    
+    // Avtomatik tasdiqlash
+    setTimeout(() => {
+      verify()
+    }, 300)
+  } else if (numbers.length > 0) {
+    // Agar 6 tadan kam bo'lsa, boshidan joylashtirish
+    const startIndex = code.findIndex(c => c === '')
+    if (startIndex !== -1) {
+      for (let i = 0; i < numbers.length && (startIndex + i) < 6; i++) {
+        code[startIndex + i] = numbers[i]
+      }
+      const nextEmptyIndex = code.findIndex(c => c === '')
+      if (nextEmptyIndex !== -1) {
+        inputRefs.value[nextEmptyIndex]?.focus()
+      }
+    }
+  }
+}
 
 const handleInput = (index, event) => {
   const value = event.target.value
+
+  // Faqat raqam kiritilishini ta'minlash
+  if (value && !/^\d$/.test(value)) {
+    code[index] = ''
+    return
+  }
 
   if (value && index < 5) {
     const nextInput = inputRefs.value[index + 1]
     if (nextInput) nextInput.focus()
   }
 
+  // Agar barcha inputlar to'lgan bo'lsa, avtomatik tasdiqlash
   if (code.every(c => c !== '')) {
-    verify()
+    setTimeout(() => {
+      verify()
+    }, 300)
   }
 }
 
 const handleKeydown = (index, event) => {
-  if (event.key === 'Backspace' && !code[index] && index > 0) {
-    const prevInput = inputRefs.value[index - 1]
-    if (prevInput) prevInput.focus()
+  if (event.key === 'Backspace') {
+    if (!code[index] && index > 0) {
+      // Agar joriy input bo'sh bo'lsa, oldingisiga o'tish
+      const prevInput = inputRefs.value[index - 1]
+      if (prevInput) {
+        prevInput.focus()
+        code[index - 1] = ''
+      }
+    } else {
+      // Joriy inputni tozalash
+      code[index] = ''
+    }
+  } else if (event.key === 'ArrowLeft' && index > 0) {
+    inputRefs.value[index - 1]?.focus()
+  } else if (event.key === 'ArrowRight' && index < 5) {
+    inputRefs.value[index + 1]?.focus()
   }
 }
 
@@ -140,26 +206,39 @@ const verify = async () => {
     message.value = result.message
     messageType.value = 'error'
     isVerifying.value = false
+    
+    // Kod xato bo'lsa, barcha inputlarni tozalash
+    code.forEach((_, index) => code[index] = '')
+    inputRefs.value[0]?.focus()
   }
 }
 
 const resendCode = async () => {
+  isResending.value = true
+  
+  // Barcha inputlarni tozalash
   code.forEach((_, index) => code[index] = '')
 
   const result = await sendCode(route.query.email, route.query.firstName || '')
 
   if (result.success) {
-    message.value = 'Kod qayta yuborildi!'
+    // Yangi kod yuborilganda, timestamp yangilash (eski kod muddati tugaydi)
+    currentCodeTimestamp.value = Date.now()
+    
+    message.value = 'Kod qayta yuborildi! Yangi kodni kiriting.'
     messageType.value = 'success'
     console.log('🔐 Yangi kod:', result.code)
 
     setTimeout(() => {
       message.value = ''
+      inputRefs.value[0]?.focus()
     }, 3000)
   } else {
     message.value = result.message
     messageType.value = 'error'
   }
+  
+  isResending.value = false
 }
 
 const goBack = () => {
@@ -225,6 +304,10 @@ const goBack = () => {
   cursor: pointer;
   margin-bottom: 20px;
   padding: 0;
+}
+
+.back-btn:hover {
+  text-decoration: underline;
 }
 
 .logo {
@@ -336,6 +419,18 @@ h2 {
   border-radius: 8px;
   margin-bottom: 20px;
   font-size: 14px;
+  animation: slideIn 0.3s ease-out;
+}
+
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .message.success {
